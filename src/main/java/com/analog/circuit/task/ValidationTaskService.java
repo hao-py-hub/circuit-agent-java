@@ -1,35 +1,95 @@
 package com.analog.circuit.task;
 
-import com.analog.circuit.config.MessagingConfig;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.UUID;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class ValidationTaskService {
-    private final ValidationTaskRepository repository;
-    private final RabbitTemplate rabbitTemplate;
+    private final ValidationTaskMapper repository;
+    private final OutboxEventMapper outbox;
+    private final TransactionTemplate transactions;
+    private final org.springframework.transaction.support.TransactionTemplate readTransactions;
 
-    public ValidationTaskService(ValidationTaskRepository repository, RabbitTemplate rabbitTemplate) {
+    public ValidationTaskService(ValidationTaskMapper repository, OutboxEventMapper outbox,
+                                 TransactionTemplate transactions,
+                                 org.springframework.transaction.support.TransactionTemplate readTransactions) {
         this.repository = repository;
-        this.rabbitTemplate = rabbitTemplate;
+        this.outbox = outbox;
+        this.transactions = transactions;
+        this.readTransactions = readTransactions;
     }
 
-    public ValidationTask create(String netlist) {
-        ValidationTask task = repository.save(new ValidationTask(netlist));
-        rabbitTemplate.convertAndSend(MessagingConfig.EXCHANGE, MessagingConfig.ROUTING_KEY, task.getId().toString());
-        return task;
+    public ValidationTask create(String netlist, String idempotencyKey) {
+        String requestHash = hash(netlist);
+        ValidationTask existing = findByKey(idempotencyKey);
+        return existing == null ? createNew(netlist, idempotencyKey, requestHash)
+                : sameRequest(existing, requestHash);
+    }
+
+    private ValidationTask createNew(String netlist, String idempotencyKey, String requestHash) {
+        try {
+            return transactions.execute(status -> {
+                ValidationTask task = new ValidationTask(netlist, idempotencyKey, requestHash);
+                repository.insert(task);
+                outbox.insert(new OutboxEvent(task.getId()));
+                return task;
+            });
+        } catch (DataIntegrityViolationException exception) {
+            ValidationTask existing = readTransactions.execute(status -> findByKey(idempotencyKey));
+            if (existing == null) throw exception;
+            return sameRequest(existing, requestHash);
+        }
+    }
+
+    private ValidationTask findByKey(String idempotencyKey) {
+        return repository.selectOne(new LambdaQueryWrapper<ValidationTask>()
+                .eq(ValidationTask::getIdempotencyKey, idempotencyKey));
+    }
+
+    private ValidationTask sameRequest(ValidationTask existing, String requestHash) {
+        if (!existing.getRequestHash().equals(requestHash)) throw new IdempotencyConflictException();
+        return existing;
     }
 
     public ValidationTask get(UUID id) {
-        return repository.findById(id).orElseThrow(() -> new TaskNotFoundException(id));
+        ValidationTask task = repository.selectById(id);
+        if (task == null) throw new TaskNotFoundException(id);
+        return task;
     }
 
-    @Transactional
-    public void complete(UUID id) {
-        ValidationTask task = get(id);
-        if (task.getStatus() == TaskStatus.COMPLETED) return;
-        task.complete("Netlist received; SPICE execution is not connected yet.");
+    public ValidationTask getByIdempotencyKey(String idempotencyKey) {
+        return findByKey(idempotencyKey);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public void preflight(UUID id) {
+        ValidationTask task = repository.selectForUpdate(id);
+        if (task == null) throw new TaskNotFoundException(id);
+        if (task.getStatus() != TaskStatus.QUEUED) return;
+        task.start();
+        repository.updateById(task);
+        String netlist = task.getNetlist().strip();
+        boolean hasEnd = netlist.lines().anyMatch(line -> line.strip().equalsIgnoreCase(".end"));
+        task.finish(hasEnd ? TaskStatus.COMPLETED : TaskStatus.FAILED,
+                hasEnd ? "Basic netlist preflight passed; SPICE simulation has not run."
+                       : "Basic netlist preflight failed: missing .end directive.");
+        repository.updateById(task);
+    }
+
+    private String hash(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 }

@@ -1,17 +1,25 @@
 spring:
   datasource:
-    url: ${DB_URL:jdbc:mysql://localhost:3306/circuit_agent?useSSL=false&allowPublicKeyRetrieval=true}
+    url: ${DB_URL:jdbc:mysql://localhost:3307/circuit_agent?useSSL=false&allowPublicKeyRetrieval=true}
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:localdev}
-  jpa:
-    hibernate:
-      ddl-auto: update
-    open-in-view: false
+  flyway:
+    enabled: true
   rabbitmq:
     host: ${RABBITMQ_HOST:localhost}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
     listener:
       simple:
         default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 3
+          initial-interval: 1000ms
+          multiplier: 2
+          max-interval: 5000ms
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -25,3 +33,7 @@ app:
     api-key: ${LLM_API_KEY:}
     base-url: ${LLM_BASE_URL:https://api.deepseek.com/v1}
     model: ${LLM_MODEL:deepseek-chat}
+mybatis-plus:
+  type-handlers-package: com.analog.circuit.config
+  configuration:
+    map-underscore-to-camel-case: true

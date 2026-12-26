@@ -1,20 +1,18 @@
 package com.analog.circuit.task;
 
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.Id;
-import jakarta.persistence.Lob;
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.Instant;
 import java.util.UUID;
 
-@Entity
+@TableName("validation_task")
 public class ValidationTask {
-    @Id
+    @TableId(type = IdType.INPUT)
     private UUID id;
-    @Lob
     private String netlist;
-    @Enumerated(EnumType.STRING)
+    private String idempotencyKey;
+    private String requestHash;
     private TaskStatus status;
     private String result;
     private Instant createdAt;
@@ -22,22 +20,34 @@ public class ValidationTask {
 
     protected ValidationTask() {}
 
-    public ValidationTask(String netlist) {
+    public ValidationTask(String netlist, String idempotencyKey, String requestHash) {
         this.id = UUID.randomUUID();
         this.netlist = netlist;
+        this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
         this.status = TaskStatus.QUEUED;
         this.createdAt = Instant.now();
         this.updatedAt = createdAt;
     }
 
-    public void complete(String result) {
-        this.status = TaskStatus.COMPLETED;
+    public void start() {
+        if (status == TaskStatus.QUEUED) {
+            status = TaskStatus.RUNNING;
+            updatedAt = Instant.now();
+        }
+    }
+
+    public void finish(TaskStatus status, String result) {
+        if (this.status != TaskStatus.RUNNING) return;
+        this.status = status;
         this.result = result;
         this.updatedAt = Instant.now();
     }
 
     public UUID getId() { return id; }
     public String getNetlist() { return netlist; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public String getRequestHash() { return requestHash; }
     public TaskStatus getStatus() { return status; }
     public String getResult() { return result; }
     public Instant getCreatedAt() { return createdAt; }

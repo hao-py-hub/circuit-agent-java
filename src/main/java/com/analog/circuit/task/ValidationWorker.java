@@ -15,6 +15,6 @@ public class ValidationWorker {
 
     @RabbitListener(queues = MessagingConfig.QUEUE)
     public void process(String taskId) {
-        tasks.complete(UUID.fromString(taskId));
+        tasks.preflight(UUID.fromString(taskId));
     }
 }

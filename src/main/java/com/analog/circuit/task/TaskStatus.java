@@ -1,5 +1,5 @@
 package com.analog.circuit.task;
 
 public enum TaskStatus {
-    QUEUED, COMPLETED
+    QUEUED, RUNNING, COMPLETED, FAILED
 }
