@@ -1,0 +1,176 @@
+package com.analog.circuit.circuit;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Semaphore;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Runs only generated RC AC netlists inside a resource-limited, networkless container. */
+@Service
+public class NgspiceSandbox {
+    private final Semaphore slots = new Semaphore(2);
+    private final CircuitService circuits;
+    private final Path workRoot;
+    private final String image;
+    private final Duration timeout;
+
+    public NgspiceSandbox(CircuitService circuits,
+                          @Value("${app.simulation.work-root:target/simulation-runs}") String workRoot,
+                          @Value("${app.simulation.image:circuit-ngspice:local}") String image,
+                          @Value("${app.simulation.timeout-seconds:20}") long timeoutSeconds) {
+        this.circuits = circuits;
+        this.workRoot = Path.of(workRoot).toAbsolutePath().normalize();
+        this.image = image;
+        this.timeout = Duration.ofSeconds(timeoutSeconds);
+    }
+
+    public SimulationResult runRcAc(String netlist) {
+        CircuitService.CircuitView view = circuits.importNetlist(netlist);
+        CircuitIr ir = view.ir();
+        if (!ir.type().equals("RC_LOW_PASS")) {
+            throw new CircuitInputException("Sandbox simulation currently supports RC low-pass circuits only");
+        }
+        if (!slots.tryAcquire()) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Two sandbox simulations are already running");
+        }
+        String runId = UUID.randomUUID().toString();
+        String containerName = "circuit-sim-" + runId;
+        try {
+            Files.createDirectories(workRoot);
+            Path runDirectory = Files.createDirectory(workRoot.resolve(runId));
+            Path input = runDirectory.resolve("circuit.cir");
+            Path log = runDirectory.resolve("ngspice.log");
+            Path gain = runDirectory.resolve("gain.dat");
+            Path stdout = runDirectory.resolve("docker.stdout");
+            Path stderr = runDirectory.resolve("docker.stderr");
+            Files.writeString(input, simulationNetlist(ir), StandardCharsets.US_ASCII);
+
+            List<String> command = List.of("docker", "run", "--rm", "--name", containerName,
+                    "--network", "none", "--memory", "128m", "--memory-swap", "128m",
+                    "--cpus", "1", "--ulimit", "fsize=10485760:10485760",
+                    "--pids-limit", "64", "--read-only", "--cap-drop", "ALL",
+                    "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
+                    "--mount", "type=bind,source=" + runDirectory + ",target=/work",
+                    image, "-b", "-o", "/work/ngspice.log", "/work/circuit.cir");
+            Process process = new ProcessBuilder(command)
+                    .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+            if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly();
+                removeContainer(containerName);
+                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "ngspice sandbox timed out");
+            }
+            if (process.exitValue() != 0 || !Files.isRegularFile(log) || !Files.isRegularFile(gain)) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "ngspice sandbox failed; runId=" + runId);
+            }
+            List<Sample> samples = readGain(gain);
+            if (samples.size() < 3) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                        "ngspice produced insufficient AC data; runId=" + runId);
+            }
+            String banner = Files.readString(stdout, StandardCharsets.UTF_8);
+            String version = banner.lines().filter(line -> line.contains("ngspice-")).findFirst()
+                    .map(String::strip).orElse("ngspice version unavailable");
+            return new SimulationResult(runId, "SIMULATION_VERIFIED", version, samples.size(),
+                    crossing(samples), sha256(input), sha256(log), sha256(gain), samples);
+        } catch (IOException exception) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ngspice sandbox unavailable: " + exception.getMessage(), exception);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            removeContainer(containerName);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ngspice sandbox interrupted", exception);
+        } finally {
+            slots.release();
+        }
+    }
+
+    private String simulationNetlist(CircuitIr ir) {
+        CircuitIr.Component source = ir.components().stream().filter(c -> c.kind().equals("V"))
+                .findFirst().orElseThrow();
+        CircuitIr.Component capacitor = ir.components().stream().filter(c -> c.kind().equals("C"))
+                .findFirst().orElseThrow();
+        String input = source.pins().get(0);
+        String output = capacitor.pins().get(0).equals("0")
+                ? capacitor.pins().get(1) : capacitor.pins().get(0);
+        String base = circuits.generate(ir);
+        int analysisStart = base.indexOf(".ac dec ");
+        String components = base.substring(0, analysisStart);
+        CircuitIr.Analysis ac = ir.analysis();
+        return components + ".control\nset wr_singlescale\nac dec " + ac.pointsPerDecade()
+                + " " + ac.startHz() + " " + ac.stopHz()
+                + "\nlet gain = mag(v(" + output + ")/v(" + input + "))"
+                + "\nwrdata /work/gain.dat gain\nquit\n.endc\n.end\n";
+    }
+
+    private List<Sample> readGain(Path file) throws IOException {
+        List<Sample> samples = new ArrayList<>();
+        for (String line : Files.readAllLines(file, StandardCharsets.US_ASCII)) {
+            String[] fields = line.strip().split("\\s+");
+            if (fields.length != 2) continue;
+            try {
+                double frequency = Double.parseDouble(fields[0]);
+                double magnitude = Double.parseDouble(fields[1]);
+                if (Double.isFinite(frequency) && frequency > 0
+                        && Double.isFinite(magnitude) && magnitude >= 0) {
+                    samples.add(new Sample(frequency, magnitude));
+                }
+            } catch (NumberFormatException ignored) {
+                // Other ngspice output lines are not waveform samples.
+            }
+        }
+        return List.copyOf(samples);
+    }
+
+    private Double crossing(List<Sample> samples) {
+        double target = samples.getFirst().magnitude() / Math.sqrt(2);
+        for (int i = 1; i < samples.size(); i++) {
+            Sample before = samples.get(i - 1);
+            Sample after = samples.get(i);
+            if (before.magnitude() >= target && after.magnitude() <= target) {
+                double fraction = (before.magnitude() - target)
+                        / (before.magnitude() - after.magnitude());
+                return before.frequencyHz() + fraction * (after.frequencyHz() - before.frequencyHz());
+            }
+        }
+        return null;
+    }
+
+    private String sha256(Path file) throws IOException {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private void removeContainer(String name) {
+        try {
+            Process cleanup = new ProcessBuilder("docker", "rm", "-f", name).start();
+            cleanup.waitFor(5, TimeUnit.SECONDS);
+        } catch (IOException | InterruptedException ignored) {
+            if (ignored instanceof InterruptedException) Thread.currentThread().interrupt();
+        }
+    }
+
+    public record Sample(double frequencyHz, double magnitude) {}
+    public record SimulationResult(String runId, String verification, String engineVersion,
+                                   int sampleCount, Double simulatedCutoffHz,
+                                   String netlistSha256, String logSha256, String gainSha256,
+                                   List<Sample> gainSamples) {}
+}
