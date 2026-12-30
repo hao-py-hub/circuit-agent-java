@@ -25,6 +25,17 @@ class CircuitServiceTest {
     }
 
     @Test
+    void resistorScanCreatesIndependentCircuitVariants() {
+        var original = service.designRcLowPass(10_000, 1_000);
+        var changed = service.withResistance(original.ir(), "R1", 20_000);
+        assertEquals(10_000, original.ir().components().get(1).valueSi());
+        assertEquals(20_000, changed.ir().components().get(1).valueSi());
+        assertEquals(original.calculatedCutoffHz() / 2, changed.calculatedCutoffHz(), 0.001);
+        assertThrows(CircuitInputException.class,
+                () -> service.withResistance(original.ir(), "R1", -1));
+    }
+
+    @Test
     void rejectsUnknownDirectivesAndInvalidValues() {
         assertThrows(CircuitInputException.class, () -> service.importNetlist(
                 "RC\nV1 IN 0 AC 1\nR1 IN OUT -10\nC1 OUT 0 10n\n.ac dec 10 1 100\n.end"));
@@ -32,5 +43,19 @@ class CircuitServiceTest {
                 "RC\nV1 IN 0 AC 1\nR1 IN OUT 10k\nC1 OUT 0 10n\n.include x\n.ac dec 10 1 100\n.end"));
         assertThrows(CircuitInputException.class, () -> service.importNetlist(
                 "RC\nV1 IN 0 AC 1\nR1 IN OUT 10k\nC1 OUT 0 10n\n.ac dec 10 1 100"));
+    }
+
+    @Test
+    void spiceSuffixesAreNormalizedToSiAndUnsupportedCommandsAreRejected() {
+        String netlist = "* RC\nV1 IN 0 AC 1\nR1 IN OUT 10k\nC1 OUT 0 15.9n"
+                + "\n.ac dec 20 10 100k\n.end\n";
+        var ir = service.importNetlist(netlist).ir();
+        assertEquals(10_000, ir.components().get(1).valueSi(), 1e-9);
+        assertEquals("ohm", ir.components().get(1).unit());
+        assertEquals(15.9e-9, ir.components().get(2).valueSi(), 1e-18);
+        assertEquals("farad", ir.components().get(2).unit());
+        assertEquals(100_000, ir.analysis().stopHz(), 1e-9);
+        assertThrows(CircuitInputException.class,
+                () -> service.importNetlist(netlist.replace(".end", ".control\n.end")));
     }
 }

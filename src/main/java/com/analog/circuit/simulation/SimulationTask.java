@@ -13,6 +13,7 @@ public class SimulationTask {
     private UUID id;
     private String idempotencyKey;
     private String requestHash;
+    private String fingerprint;
     private String netlist;
     private String status;
     private String runId;
@@ -30,10 +31,11 @@ public class SimulationTask {
 
     protected SimulationTask() {}
 
-    public SimulationTask(String key, String hash, String netlist) {
+    public SimulationTask(String key, String hash, String netlist, String fingerprint) {
         id = UUID.randomUUID();
         idempotencyKey = key;
         requestHash = hash;
+        this.fingerprint = fingerprint;
         this.netlist = netlist;
         status = "QUEUED";
         createdAt = Instant.now();
@@ -61,6 +63,7 @@ public class SimulationTask {
 
     public void fail(String error) {
         status = "FAILED";
+        fingerprint = null;
         errorMessage = error.length() > 500 ? error.substring(0, 500) : error;
         completedAt = Instant.now();
         updatedAt = completedAt;
@@ -69,6 +72,7 @@ public class SimulationTask {
     public UUID getId() { return id; }
     public String getIdempotencyKey() { return idempotencyKey; }
     public String getRequestHash() { return requestHash; }
+    public String getFingerprint() { return fingerprint; }
     public String getNetlist() { return netlist; }
     public String getStatus() { return status; }
     public String getRunId() { return runId; }

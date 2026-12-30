@@ -7,6 +7,7 @@ import com.analog.circuit.wiki.WikiCitation;
 import com.analog.circuit.wiki.WikiService;
 import com.analog.circuit.wiki.WikiSource;
 import com.analog.circuit.wiki.WikiSourceMapper;
+import com.analog.circuit.wiki.WikiRcClaimService;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -19,13 +20,16 @@ public class CircuitAnalysisService {
     private final CircuitService circuits;
     private final WikiService wiki;
     private final WikiSourceMapper sources;
+    private final WikiRcClaimService governedClaims;
 
     public CircuitAnalysisService(SimulationTaskService tasks, CircuitService circuits,
-                                  WikiService wiki, WikiSourceMapper sources) {
+                                  WikiService wiki, WikiSourceMapper sources,
+                                  WikiRcClaimService governedClaims) {
         this.tasks = tasks;
         this.circuits = circuits;
         this.wiki = wiki;
         this.sources = sources;
+        this.governedClaims = governedClaims;
     }
 
     public AnalysisResponse analyze(UUID taskId, double targetCutoffHz) {
@@ -43,15 +47,24 @@ public class CircuitAnalysisService {
         }
         double measured = task.getCutoffHz();
         double errorPercent = 100 * Math.abs(measured - targetCutoffHz) / targetCutoffHz;
-        List<CitationEvidence> citations = publishedRcEvidence();
+        double resistance = ir.ir().components().stream().filter(c -> c.kind().equals("R"))
+                .findFirst().orElseThrow().valueSi();
+        double capacitance = ir.ir().components().stream().filter(c -> c.kind().equals("C"))
+                .findFirst().orElseThrow().valueSi();
+        List<WikiRcClaimService.ApplicableClaim> applicable = governedClaims
+                .publishedApplicable(resistance, capacitance, measured);
+        List<CitationEvidence> citations = applicable.isEmpty() ? publishedRcEvidence()
+                : applicable.stream().map(this::governedEvidence).toList();
         return new AnalysisResponse(taskId, "RC_LOW_PASS", "SIMULATION_VERIFIED",
                 ir.calculatedCutoffHz(), measured, targetCutoffHz, errorPercent,
                 errorPercent <= 5, task.getRunId(), task.getEngineVersion(),
                 task.getNetlistSha256(), task.getLogSha256(), task.getGainSha256(),
-                "PAGE_TOPIC_ONLY",
+                applicable.isEmpty() ? "PAGE_TOPIC_ONLY" : "MATCHED_RC_VALUES",
                 citations, citations.isEmpty()
                         ? "No published RC low-pass Wiki evidence is available; the numeric conclusion uses ngspice data."
-                        : "RC low-pass page and source evidence are attached. Applicability conditions have not been checked; the numeric conclusion uses ngspice data.");
+                        : applicable.isEmpty()
+                        ? "RC low-pass page is attached by topic; conditions have not been checked. Numeric conclusion uses ngspice data."
+                        : "Published RC claim matches circuit R and C values; numeric conclusion uses ngspice data.");
     }
 
     private List<CitationEvidence> publishedRcEvidence() {
@@ -73,6 +86,17 @@ public class CircuitAnalysisService {
         return new CitationEvidence(page.page().getSlug(), page.version().getVersionNumber(),
                 source.getId(), source.getTitle(), source.getSourceLocator(),
                 source.getContentHash(), citation.getQuoteText());
+    }
+
+    private CitationEvidence governedEvidence(WikiRcClaimService.ApplicableClaim applicable) {
+        var claim = applicable.claim();
+        WikiSource source = sources.selectById(claim.getSourceId());
+        if (source == null || !source.containsQuote(claim.getQuoteText())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Governed Wiki evidence is unavailable");
+        }
+        return new CitationEvidence("rc-low-pass-governed", applicable.pageVersion(),
+                source.getId(), source.getTitle(), source.getSourceLocator(),
+                source.getContentHash(), claim.getQuoteText());
     }
 
     public record CitationEvidence(String pageSlug, int pageVersion, UUID sourceId,

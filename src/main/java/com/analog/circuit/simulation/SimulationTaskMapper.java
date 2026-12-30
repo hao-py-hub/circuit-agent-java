@@ -13,7 +13,10 @@ public interface SimulationTaskMapper extends BaseMapper<SimulationTask> {
 
     @Update("UPDATE simulation_task SET status = 'FAILED', "
             + "error_message = 'Worker stopped before recording a result', "
-            + "completed_at = #{now}, updated_at = #{now} "
+            + "fingerprint = NULL, completed_at = #{now}, updated_at = #{now} "
             + "WHERE status = 'RUNNING' AND started_at < #{deadline}")
     int failExpired(@Param("deadline") Instant deadline, @Param("now") Instant now);
+
+    @Update("UPDATE simulation_task SET fingerprint = NULL WHERE id = #{id} AND status = 'COMPLETED'")
+    int releaseStaleFingerprint(@Param("id") UUID id);
 }

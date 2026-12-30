@@ -1,6 +1,7 @@
 package com.analog.circuit.circuit;
 
 import java.util.Locale;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
@@ -65,6 +66,23 @@ public class CircuitService {
                 .append(decimal(analysis.startHz())).append(' ')
                 .append(decimal(analysis.stopHz())).append("\n.end\n");
         return result.toString();
+    }
+
+    public CircuitView withResistance(CircuitIr ir, String componentName, double resistanceOhm) {
+        if (componentName == null || !componentName.matches("(?i)R[A-Z0-9_]+")
+                || !Double.isFinite(resistanceOhm) || resistanceOhm <= 0) {
+            throw new CircuitInputException("Resistor name and positive resistance are required");
+        }
+        String normalizedName = componentName.toUpperCase(Locale.ROOT);
+        boolean found = ir.components().stream().anyMatch(c -> c.name().equals(normalizedName)
+                && c.kind().equals("R"));
+        if (!found) throw new CircuitInputException("Resistor is not present in the circuit");
+        List<CircuitIr.Component> changed = ir.components().stream().map(c ->
+                c.name().equals(normalizedName)
+                        ? new CircuitIr.Component(c.name(), c.kind(), c.pins(), resistanceOhm, c.unit())
+                        : c).toList();
+        return importNetlist(generate(new CircuitIr(ir.schemaVersion(), ir.type(), changed,
+                ir.nodes(), ir.analysis())));
     }
 
     private Double cutoffHz(CircuitIr ir) {

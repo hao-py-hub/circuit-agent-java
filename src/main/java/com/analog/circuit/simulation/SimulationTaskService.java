@@ -20,15 +20,18 @@ import org.springframework.web.server.ResponseStatusException;
 public class SimulationTaskService {
     private final SimulationTaskMapper tasks;
     private final SimulationOutboxMapper outbox;
+    private final SimulationRequestMapper requests;
     private final CircuitService circuits;
     private final NgspiceSandbox sandbox;
     private final TransactionTemplate transactions;
 
     public SimulationTaskService(SimulationTaskMapper tasks, SimulationOutboxMapper outbox,
+                                 SimulationRequestMapper requests,
                                  CircuitService circuits, NgspiceSandbox sandbox,
                                  TransactionTemplate transactions) {
         this.tasks = tasks;
         this.outbox = outbox;
+        this.requests = requests;
         this.circuits = circuits;
         this.sandbox = sandbox;
         this.transactions = transactions;
@@ -41,19 +44,38 @@ public class SimulationTaskService {
         }
         String netlist = circuit.netlist();
         String hash = hash(netlist);
-        SimulationTask existing = findByKey(key);
-        if (existing != null) return sameRequest(existing, hash);
+        SimulationRequest previous = findRequest(key);
+        if (previous != null) return sameRequest(previous, hash);
+        SimulationTask legacy = findLegacyTask(key);
+        if (legacy != null) return sameLegacyRequest(legacy, hash);
+        String fingerprint = hash("simulation-fingerprint-v1\n" + sandbox.executionEnvironment()
+                + "\n" + netlist);
+        SimulationTask existing = findByFingerprint(fingerprint);
+        if (existing != null && existing.getStatus().equals("COMPLETED") && !validEvidence(existing)) {
+            tasks.releaseStaleFingerprint(existing.getId());
+        }
         try {
             return transactions.execute(status -> {
-                SimulationTask task = new SimulationTask(key, hash, netlist);
+                SimulationTask match = findByFingerprint(fingerprint);
+                if (match != null) {
+                    requests.insert(new SimulationRequest(key, hash, match.getId()));
+                    return match;
+                }
+                SimulationTask task = new SimulationTask(key, hash, netlist, fingerprint);
                 tasks.insert(task);
+                requests.insert(new SimulationRequest(key, hash, task.getId()));
                 outbox.insert(new SimulationOutbox(task.getId()));
                 return task;
             });
         } catch (DataIntegrityViolationException exception) {
-            SimulationTask raced = findByKey(key);
-            if (raced == null) throw exception;
-            return sameRequest(raced, hash);
+            SimulationRequest raced = findRequest(key);
+            if (raced != null) return sameRequest(raced, hash);
+            return transactions.execute(status -> {
+                SimulationTask match = findByFingerprint(fingerprint);
+                if (match == null) throw exception;
+                requests.insert(new SimulationRequest(key, hash, match.getId()));
+                return match;
+            });
         }
     }
 
@@ -63,12 +85,35 @@ public class SimulationTaskService {
         return task;
     }
 
-    private SimulationTask findByKey(String key) {
+    private SimulationRequest findRequest(String key) {
+        return requests.selectOne(new LambdaQueryWrapper<SimulationRequest>()
+                .eq(SimulationRequest::getIdempotencyKey, key));
+    }
+
+    private SimulationTask findLegacyTask(String key) {
         return tasks.selectOne(new LambdaQueryWrapper<SimulationTask>()
                 .eq(SimulationTask::getIdempotencyKey, key));
     }
 
-    private SimulationTask sameRequest(SimulationTask task, String hash) {
+    private SimulationTask findByFingerprint(String fingerprint) {
+        return tasks.selectOne(new LambdaQueryWrapper<SimulationTask>()
+                .eq(SimulationTask::getFingerprint, fingerprint));
+    }
+
+    private boolean validEvidence(SimulationTask task) {
+        return sandbox.evidenceExists(task.getRunId(), task.getNetlistSha256(),
+                task.getLogSha256(), task.getGainSha256());
+    }
+
+    private SimulationTask sameRequest(SimulationRequest request, String hash) {
+        if (!request.getRequestHash().equals(hash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Idempotency-Key belongs to a different simulation input");
+        }
+        return get(request.getTaskId());
+    }
+
+    private SimulationTask sameLegacyRequest(SimulationTask task, String hash) {
         if (!task.getRequestHash().equals(hash)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Idempotency-Key belongs to a different simulation input");

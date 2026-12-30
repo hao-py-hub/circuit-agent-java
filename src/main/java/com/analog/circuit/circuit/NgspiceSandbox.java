@@ -27,6 +27,43 @@ public class NgspiceSandbox {
     private final String image;
     private final Duration timeout;
 
+    public String executionEnvironment() {
+        try {
+            Process process = new ProcessBuilder("docker", "image", "inspect", "--format", "{{.Id}}", image)
+                    .redirectErrorStream(true).start();
+            boolean finished = process.waitFor(5, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                throw new IOException("Docker image inspection timed out");
+            }
+            String imageId = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            if (process.exitValue() != 0 || !imageId.startsWith("sha256:")) {
+                throw new IOException("ngspice image is unavailable: " + imageId);
+            }
+            return "rc-ac-v1|" + imageId + "|memory=128m|cpu=1|pids=64|timeout=" + timeout.toSeconds();
+        } catch (IOException exception) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ngspice execution environment unavailable", exception);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ngspice execution environment interrupted", exception);
+        }
+    }
+
+    public boolean evidenceExists(String runId, String inputHash, String logHash, String gainHash) {
+        if (runId == null || !runId.matches("[0-9a-f-]{36}")) return false;
+        Path directory = workRoot.resolve(runId).normalize();
+        if (!directory.startsWith(workRoot)) return false;
+        try {
+            return inputHash != null && inputHash.equals(sha256(directory.resolve("circuit.cir")))
+                    && logHash != null && logHash.equals(sha256(directory.resolve("ngspice.log")))
+                    && gainHash != null && gainHash.equals(sha256(directory.resolve("gain.dat")));
+        } catch (IOException exception) {
+            return false;
+        }
+    }
+
     public NgspiceSandbox(CircuitService circuits,
                           @Value("${app.simulation.work-root:target/simulation-runs}") String workRoot,
                           @Value("${app.simulation.image:circuit-ngspice:local}") String image,

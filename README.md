@@ -2,12 +2,11 @@
 
 本项目采用 [MIT License](LICENSE) 开源。产品需求见 [docs/PRD.md](docs/PRD.md)，技术设计见 [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)，开发约定见 [AGENTS.md](AGENTS.md)。
 
-Spring Boot 后端骨架，基于旧版 Python 项目的业务场景逐步迁移。知识产品方向为 LLM Wiki：从有来源的电路知识生成可追溯、可版本化主题页面，并在问答时检索这些页面。持久层使用 MyBatis-Plus 与 Flyway，异步任务采用数据库幂等键和事务 outbox。
+这是一个无前端的模块化 Spring Boot 后端，当前用 **RC 低通电路**打通输入、解析、仿真、知识证据和参数探索。可导入受限 SPICE 网表，或用包含电阻和目标截止频率的描述生成电路；两种入口都转换为 Circuit IR。解析结果中的截止频率是公式计算值，标记为 `CALCULATED_NOT_SIMULATED`。
 
-原有异步验证 Worker 只检查网表是否包含 `.end`，其 `COMPLETED` **仍仅代表基础预检通过**。另有受限 RC 低通 AC 同步仿真接口，可在 Docker 沙盒中运行真实 ngspice。LangChain4j 只配置模型客户端，尚未开放 Agent 接口。Redis 依赖已加入，尚无缓存业务。
-受限 RC AC 仿真另有持久化异步任务接口，通过 outbox 和 RabbitMQ 调用同一沙盒。`COMPLETED` 仅在 ngspice 产生有效 AC 数据后写入；任务行保存运行版本、指标及工件摘要。
+真实 AC 仿真由 Docker 中的 ngspice 执行。异步任务使用 MySQL、事务 outbox 和 RabbitMQ；只有产生有效 ngspice 数据才标记 `COMPLETED` 和 `SIMULATION_VERIFIED`。相同规范化输入可关联运行中任务，或在本地工件摘要校验通过后复用已完成结果。RC 参数扫描目前支持一次 2～12 个**电阻候选值**、最多 2 个并发子任务，提供状态、取消未派发项和目标误差排序。
 
-已增加受限 Circuit IR 入口：可粘贴或导入 UTF-8 SPICE 网表，也可用带明确电阻、截止频率的描述生成 RC 低通。当前只解析 R、C、AC 电压源与 `.ac dec`；这些入口返回的截止频率由公式计算，`verification` 为 `CALCULATED_NOT_SIMULATED`。仿真接口在真实 ngspice 成功且有 AC 数据时才返回 `SIMULATION_VERIFIED`。
+知识部分保存来源、引用和 Wiki 页面版本；人工整理的 RC 结论按 R/C 条件识别重复与冲突，新条件仅生成待发布草稿。分析接口只在已发布结论的条件与真实仿真数据匹配时附上来源证据。LangChain4j 目前只配置客户端，尚无通用 Agent 问答；Redis 尚无业务读写。旧的 `/validation-tasks` 仅做 `.end` 基础预检，其 `COMPLETED` 不代表仿真完成。
 
 ## 环境
 
@@ -30,7 +29,7 @@ mvn spring-boot:run
 docker build -t circuit-ngspice:local -f docker/ngspice/Dockerfile .
 ```
 
-沙盒容器禁用网络、只读根文件系统和 Linux capabilities，并限制 CPU、内存、进程数、输出文件大小及 20 秒运行时间；应用内同时最多运行两个。每次运行的网表、日志和 AC 数据保存在 `target/simulation-runs/<runId>/`，目前没有持久化数据库记录或自动清理策略。
+沙盒容器禁用网络、只读根文件系统和 Linux capabilities，并限制 CPU、内存、进程数、输出文件大小及 20 秒运行时间；应用内同时最多运行两个。每次运行的网表、日志和 AC 数据保存在 `target/simulation-runs/<runId>/`；异步任务在数据库保存状态和摘要，工件目前没有自动清理策略。
 
 默认本地数据库账户为 `root/localdev`，仅供本地开发。生产部署需配置 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD` 等环境变量。配置 `LLM_API_KEY` 后可构建 LangChain4j 模型客户端；`LLM_BASE_URL` 和 `LLM_MODEL` 可覆盖默认值。
 
@@ -54,11 +53,14 @@ POST /api/v1/circuits/simulations/rc-ac    {"netlist":"* RC\nV1 IN 0 AC 1\nR1 IN
 POST /api/v1/simulation-tasks              同上 JSON，并提供 Idempotency-Key 请求头；返回 202 和任务 ID
 GET  /api/v1/simulation-tasks/{id}         查询 QUEUED/RUNNING/COMPLETED/FAILED 及结果证据
 GET  /api/v1/simulation-tasks/{id}/analysis?targetCutoffHz=1000  查看 RC 截止频率对照及已发布 Wiki 引用
+POST /api/v1/experiments                   {"netlist":"...","resistorName":"R1","resistanceValuesOhm":[9000,9500,10000,10500],"targetCutoffHz":1000,"maxConcurrent":2}
+GET  /api/v1/experiments/{id}              查看批次、子任务和目标误差排序
+POST /api/v1/experiments/{id}/cancel       停止派发剩余组合
 ```
 
 预校验固定样本及结果见 [docs/experiments/CIRCUIT_PREFLIGHT.md](docs/experiments/CIRCUIT_PREFLIGHT.md)。
 真实沙盒仿真探针见 [docs/experiments/NGSPICE_SANDBOX.md](docs/experiments/NGSPICE_SANDBOX.md)。
-当前分析接口只按 RC 页面主题关联知识，未检查结论适用条件；响应会明确标记 `PAGE_TOPIC_ONLY`。数值判断来自 ngspice 证据，不由 Wiki 页面推断。
+分析接口优先查找已发布且 R/C 条件匹配的治理结论，返回 `MATCHED_RC_VALUES`；条件不足时标记 `PAGE_TOPIC_ONLY`。数值判断来自 ngspice 证据，不由 Wiki 页面推断。
 
 ## LLM Wiki（基础知识底座）
 
@@ -71,6 +73,12 @@ POST /api/v1/wiki/pages/{slug}/drafts
 POST /api/v1/wiki/pages/{slug}/publish
 GET  /api/v1/wiki/pages/{slug}
 GET  /api/v1/wiki/pages/{slug}/versions
+POST /api/v1/wiki/rc-claims
+GET  /api/v1/wiki/rc-claims
 ```
 
-下一阶段：处理异步 worker 崩溃后的运行中任务恢复，补充死信重放、Redis 限流和 Agent 工具注册。
+RC 结论摘录目前只接受明确的 SI 格式，如 `R=10000 ohm; C=1.59e-8 F; cutoff=1001 Hz`。该治理入口不运行 LLM 自动抽取。
+
+## 验证记录
+
+可复现脚本位于 [`scripts/`](scripts/)。实验方法、结果和适用范围见 [知识证据](docs/experiments/WIKI_EVIDENCE_VERIFICATION.md)、[沙盒超时](docs/experiments/SANDBOX_TIMEOUT.md)和[参数扫描对照](docs/experiments/SCAN_COMPARISON.md)。这些结果来自受限 RC 样本，不代表通用电路支持或线上负载表现。
