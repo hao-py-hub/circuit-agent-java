@@ -6,3 +6,5 @@
 2. 停止 8091 后，端口 8092 使用默认超时配置和独立工件目录。提交普通 `.ac dec 20 10 100k` RC 网表；任务返回 `COMPLETED`、`failureCode=null`、ngspice 截止频率约 1001.11 Hz、运行 ID 与输入摘要。随后停止 8092。
 
 这验证了迁移、失败分类、幂等冲突和正常结果不会混淆。1 秒超时仍可能包含 Docker 启动时间；不能单凭本探针声称 ngspice 计算已开始后被终止，也未验证内存超限或业务失败自动重试。分类规则另由 `SimulationFailureCodeTest` 验证。
+
+2027-01-01 补充观察：新版本在端口 8095 以同样 1 秒测试时限运行。对先前曾失败的相同规范化输入使用新幂等键，返回新建 `QUEUED` 任务，最终 `FAILED/TIMEOUT_ENGINE_COMPLETED`；日志包含 ngspice 完成标记。再次用另一新键提交得到不同的新任务 ID，说明失败任务没有作为指纹命中结果。测试应用已停止。`TIMEOUT_ENGINE_COMPLETED` 表示 Docker 命令在超时时尚未结束，但不能说 ngspice 计算本身被中断。

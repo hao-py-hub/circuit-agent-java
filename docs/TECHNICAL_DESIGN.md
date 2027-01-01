@@ -112,7 +112,7 @@ Rabbit listener 收到任务 ID 后，在事务中 `SELECT ... FOR UPDATE` 锁�
 
 同步沙盒执行器重新生成待运行网表，不将用户原始文本或任意 `.control` 指令直接交给 ngspice。Docker 镜像由 `docker/ngspice/Dockerfile` 构建；每次调用使用独立 UUID 目录和独立容器，关闭网络，启用只读根文件系统、无 capabilities、`no-new-privileges`，限制 128 MB 内存与交换空间、1 CPU、64 进程、10 MB 单文件和 20 秒运行时间。应用内用两个许可位限制同时执行数，超出返回 429；超时强制删除容器。只有容器成功退出且日志与至少三个有效 AC 数据点存在，才标记 `SIMULATION_VERIFIED`。响应包含 ngspice 版本、测得截止频率、采样点及网表/日志/数据 SHA-256；工件暂存在本地 `target/simulation-runs/<runId>`，尚无数据库索引、自动清理或跨实例共享。同步接口不等同于 9.2 节规划的异步任务系统。
 
-异步 RC AC 任务使用 Flyway V3 的 `simulation_task` 与 `simulation_outbox`。提交服务先解析和规范化网表，再按 `Idempotency-Key` 与请求 hash 判重；创建任务及 outbox 在一个事务。定时发布器等待 publisher confirm 后标记事件。独立 RabbitMQ 队列与死信队列承载仿真任务；消费者用 `SELECT ... FOR UPDATE` 仅在认领时锁定任务并写 `RUNNING`，释放锁后调用同步沙盒，最后在另一事务写 `COMPLETED` 或 `FAILED`。重复消息遇到非 `QUEUED` 状态直接忽略。工件 hash、ngspice 版本、采样数及测得截止频率写入任务行；完整 AC 数据仍保存在本地工件目录。当前消费者捕获执行异常后记录 `FAILED` 和稳定的 `failureCode`（Flyway V7），将 504 归为 `TIMEOUT`、429 归为 `CAPACITY_LIMIT`、503 归为 `ENVIRONMENT_UNAVAILABLE`、502 归为 `EXECUTION_FAILED`，其他异常单独分类；没有自动重试业务失败。消息处理自身连续失败按现有 RabbitMQ 三次重试后进入 `circuit.simulation.dead`。定时恢复器将运行超过两分钟仍为 `RUNNING` 的任务标记 `FAILED/WORKER_RECOVERY_EXPIRED`，避免永久悬挂；它不自动重跑，也不代替容器退出后的工件清理。多实例发布器仍需 outbox 原子认领。
+异步 RC AC 任务使用 Flyway V3 的 `simulation_task` 与 `simulation_outbox`。提交服务先解析和规范化网表，再按 `Idempotency-Key` 与请求 hash 判重；创建任务及 outbox 在一个事务。定时发布器等待 publisher confirm 后标记事件。独立 RabbitMQ 队列与死信队列承载仿真任务；消费者用 `SELECT ... FOR UPDATE` 仅在认领时锁定任务并写 `RUNNING`，释放锁后调用同步沙盒，最后在另一事务写 `COMPLETED` 或 `FAILED`。重复消息遇到非 `QUEUED` 状态直接忽略。工件 hash、ngspice 版本、采样数及测得截止频率写入任务行；完整 AC 数据仍保存在本地工件目录。当前消费者捕获执行异常后记录 `FAILED` 和稳定的 `failureCode`（Flyway V7）。沙盒 504 按保留日志区分 `TIMEOUT_ENGINE_COMPLETED`、`TIMEOUT_ENGINE_STARTED` 和 `TIMEOUT_NO_ENGINE_EVIDENCE`；其他 504 仍为 `TIMEOUT`。429 归为 `CAPACITY_LIMIT`、503 归为 `ENVIRONMENT_UNAVAILABLE`、502 归为 `EXECUTION_FAILED`，其他异常单独分类；没有自动重试业务失败。消息处理自身连续失败按现有 RabbitMQ 三次重试后进入 `circuit.simulation.dead`。定时恢复器将运行超过两分钟仍为 `RUNNING` 的任务标记 `FAILED/WORKER_RECOVERY_EXPIRED`，避免永久悬挂；它不自动重跑，也不代替容器退出后的工件清理。多实例发布器仍需 outbox 原子认领。
 
 `GET /api/v1/simulation-tasks/{id}/analysis` 是当前受限分析入口。只有 `COMPLETED` 且保存了 ngspice 截止频率的任务可分析；目标频率必须为正。服务从任务快照重新解析 RC 结构，计算理论值、仿真值与目标相对误差，并返回任务的执行版本和工件摘要。若已发布 `rc-low-pass-governed` 页面包含有来源的已接受结论，且 R/C 与电路一致、知识截止频率与 ngspice 相差不超过 5%，返回 `MATCHED_RC_VALUES`；否则只按旧 `rc-low-pass` 页面主题返回 `PAGE_TOPIC_ONLY` 或说明证据缺口。该接口是固定指标分析，不是通用 LLM Agent 回答；条件维度目前仅覆盖 RC 值，未覆盖温度、器件型号等。
 
@@ -138,7 +138,7 @@ Circuit IR 使用有版本的结构化 Schema，区分元件实例 ID、类型�
 
 ### 9.2 仿真执行与指纹
 
-当前 RC AC 任务已实现有限指纹复用：Flyway V4 给 `simulation_task.fingerprint` 加唯一索引，并以 `simulation_request` 保存每次请求键、规范化请求 hash 与共享任务 ID。指纹由规范化网表、固定算法标识、Docker 镜像内容 ID 和沙盒资源/超时配置做 SHA-256；当前不支持外部模型文件或随机分析。提交事务中若找到同指纹 `QUEUED/RUNNING` 任务，只写请求关联；若找到 `COMPLETED` 任务，先核对本地网表、日志和 AC 数据 SHA-256，再关联。证据缺失时释放旧任务的指纹并新建执行；失败或超时恢复时清空指纹。唯一索引裁决并发首次创建，竞争失败后重新读取共享任务。相同键重放仍按请求 hash 判定，和跨键共享分开处理。共享任务当前返回同一个任务 ID；请求关联表保留各次提交。复用限于同一实例可读的本地工件，不保证跨实例可用。
+当前 RC AC 任务已实现有限指纹复用：Flyway V4 给 `simulation_task.fingerprint` 加唯一索引，并以 `simulation_request` 保存每次请求键、规范化请求 hash 与共享任务 ID。指纹由规范化网表、固定算法标识、Docker 镜像内容 ID 和沙盒资源/超时配置做 SHA-256；当前不支持外部模型文件或随机分析。提交事务中若找到同指纹 `QUEUED/RUNNING` 任务，只写请求关联；若找到 `COMPLETED` 任务，先核对本地网表、日志和 AC 数据 SHA-256，再关联。证据缺失或历史失败任务残留指纹时释放旧指纹并新建执行；失败或超时恢复时也清空指纹。唯一索引裁决并发首次创建，竞争失败后重新读取共享任务，不返回 `FAILED` 作为复用结果。相同键重放仍按请求 hash 判定，和跨键共享分开处理。共享任务当前返回同一个任务 ID；请求关联表保留各次提交。复用限于同一实例可读的本地工件，不保证跨实例可用。
 
 后续若扩展到外部模型或随机分析，指纹还需包含模型文件内容 hash、随机种子及相关运行配置。不同入口只有在生成的实际仿真输入及环境满足同一规范化规则时才可复用；不能凭自然语言、图片相似度或格式相近的网表判同。规范化算法变更时提升版本，避免跨版本误命中。
 

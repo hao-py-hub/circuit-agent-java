@@ -1,6 +1,7 @@
 package com.analog.circuit.simulation;
 
 import com.analog.circuit.circuit.CircuitInputException;
+import com.analog.circuit.circuit.SandboxTimeoutException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -8,6 +9,9 @@ import org.springframework.web.server.ResponseStatusException;
 public enum SimulationFailureCode {
     INPUT_REJECTED,
     TIMEOUT,
+    TIMEOUT_ENGINE_COMPLETED,
+    TIMEOUT_ENGINE_STARTED,
+    TIMEOUT_NO_ENGINE_EVIDENCE,
     CAPACITY_LIMIT,
     ENVIRONMENT_UNAVAILABLE,
     EXECUTION_FAILED,
@@ -15,6 +19,13 @@ public enum SimulationFailureCode {
     WORKER_RECOVERY_EXPIRED;
 
     public static SimulationFailureCode from(Exception exception) {
+        if (exception instanceof SandboxTimeoutException timeout) {
+            return switch (timeout.phase()) {
+                case ENGINE_COMPLETED -> TIMEOUT_ENGINE_COMPLETED;
+                case ENGINE_STARTED -> TIMEOUT_ENGINE_STARTED;
+                case NO_ENGINE_EVIDENCE -> TIMEOUT_NO_ENGINE_EVIDENCE;
+            };
+        }
         if (exception instanceof CircuitInputException) return INPUT_REJECTED;
         if (exception instanceof ResponseStatusException status) {
             if (status.getStatusCode().value() == HttpStatus.GATEWAY_TIMEOUT.value()) return TIMEOUT;

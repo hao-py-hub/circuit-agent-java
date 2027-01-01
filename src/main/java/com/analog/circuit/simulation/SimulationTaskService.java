@@ -51,12 +51,17 @@ public class SimulationTaskService {
         String fingerprint = hash("simulation-fingerprint-v1\n" + sandbox.executionEnvironment()
                 + "\n" + netlist);
         SimulationTask existing = findByFingerprint(fingerprint);
-        if (existing != null && existing.getStatus().equals("COMPLETED") && !validEvidence(existing)) {
+        if (existing != null && (existing.getStatus().equals("FAILED")
+                || existing.getStatus().equals("COMPLETED") && !validEvidence(existing))) {
             tasks.releaseStaleFingerprint(existing.getId());
         }
         try {
             return transactions.execute(status -> {
                 SimulationTask match = findByFingerprint(fingerprint);
+                if (match != null && match.getStatus().equals("FAILED")) {
+                    tasks.releaseStaleFingerprint(match.getId());
+                    match = null;
+                }
                 if (match != null) {
                     requests.insert(new SimulationRequest(key, hash, match.getId()));
                     return match;
@@ -72,7 +77,7 @@ public class SimulationTaskService {
             if (raced != null) return sameRequest(raced, hash);
             return transactions.execute(status -> {
                 SimulationTask match = findByFingerprint(fingerprint);
-                if (match == null) throw exception;
+                if (match == null || match.getStatus().equals("FAILED")) throw exception;
                 requests.insert(new SimulationRequest(key, hash, match.getId()));
                 return match;
             });

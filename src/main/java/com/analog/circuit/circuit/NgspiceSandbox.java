@@ -108,7 +108,7 @@ public class NgspiceSandbox {
             if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
                 removeContainer(containerName);
-                throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "ngspice sandbox timed out");
+                throw new SandboxTimeoutException(runId, SandboxTimeoutException.observedPhase(log));
             }
             if (process.exitValue() != 0 || !Files.isRegularFile(log) || !Files.isRegularFile(gain)) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
