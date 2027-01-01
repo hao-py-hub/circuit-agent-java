@@ -139,10 +139,10 @@ public class SimulationTaskService {
     }
 
     @Transactional
-    public void fail(UUID id, String reason) {
+    public void fail(UUID id, SimulationFailureCode code, String reason) {
         SimulationTask task = tasks.selectForUpdate(id);
         if (task == null || !task.getStatus().equals("RUNNING")) return;
-        task.fail(reason);
+        task.fail(code, reason);
         tasks.updateById(task);
     }
 

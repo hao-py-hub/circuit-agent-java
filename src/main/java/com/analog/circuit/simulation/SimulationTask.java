@@ -24,6 +24,7 @@ public class SimulationTask {
     private String logSha256;
     private String gainSha256;
     private String errorMessage;
+    private String failureCode;
     private Instant startedAt;
     private Instant completedAt;
     private Instant createdAt;
@@ -61,9 +62,10 @@ public class SimulationTask {
         updatedAt = completedAt;
     }
 
-    public void fail(String error) {
+    public void fail(SimulationFailureCode code, String error) {
         status = "FAILED";
         fingerprint = null;
+        failureCode = code.name();
         errorMessage = error.length() > 500 ? error.substring(0, 500) : error;
         completedAt = Instant.now();
         updatedAt = completedAt;
@@ -83,6 +85,7 @@ public class SimulationTask {
     public String getLogSha256() { return logSha256; }
     public String getGainSha256() { return gainSha256; }
     public String getErrorMessage() { return errorMessage; }
+    public String getFailureCode() { return failureCode; }
     public Instant getStartedAt() { return startedAt; }
     public Instant getCompletedAt() { return completedAt; }
     public Instant getCreatedAt() { return createdAt; }

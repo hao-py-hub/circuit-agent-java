@@ -24,7 +24,8 @@ public class SimulationWorker {
         try {
             tasks.complete(id, sandbox.runRcAc(netlist));
         } catch (Exception exception) {
-            tasks.fail(id, exception.getMessage() == null ? exception.getClass().getSimpleName()
+            tasks.fail(id, SimulationFailureCode.from(exception),
+                    exception.getMessage() == null ? exception.getClass().getSimpleName()
                     : exception.getMessage());
         }
     }

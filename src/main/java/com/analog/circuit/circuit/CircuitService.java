@@ -9,11 +9,13 @@ import org.springframework.stereotype.Service;
 @Service
 public class CircuitService {
     private final CircuitParser parser = new CircuitParser();
+    private final CircuitIrValidator validator = new CircuitIrValidator();
     private static final Pattern RESISTANCE = Pattern.compile("(?i)(?:电阻|resistance|\\bR\\b)\\s*(?:为|是|=|:)?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(kΩ|k欧|kohm|Ω|欧|ohm)");
     private static final Pattern FREQUENCY = Pattern.compile("(?i)(?:截止频率|cutoff(?: frequency)?)\\s*(?:为|是|=|:|在)?\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(kHz|Hz)");
 
     public CircuitView importNetlist(String netlist) {
         CircuitIr ir = parser.parse(netlist);
+        validator.validate(ir);
         return new CircuitView(ir, generate(ir), cutoffHz(ir), "CALCULATED_NOT_SIMULATED");
     }
 
@@ -54,6 +56,7 @@ public class CircuitService {
     }
 
     public String generate(CircuitIr ir) {
+        validator.validate(ir);
         StringBuilder result = new StringBuilder("* Circuit IR v" + ir.schemaVersion() + "\n");
         for (CircuitIr.Component component : ir.components()) {
             result.append(component.name()).append(' ').append(component.pins().get(0)).append(' ')

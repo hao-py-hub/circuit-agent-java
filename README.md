@@ -51,7 +51,7 @@ POST /api/v1/circuits/designs/rc-low-pass   {"resistanceOhm":10000,"targetCutoff
 POST /api/v1/circuits/designs/from-description {"description":"设计 RC 低通滤波器，电阻为 10kΩ，截止频率为 1kHz"}
 POST /api/v1/circuits/simulations/rc-ac    {"netlist":"* RC\nV1 IN 0 AC 1\nR1 IN OUT 10k\nC1 OUT 0 15.9n\n.ac dec 20 10 100k\n.end"}
 POST /api/v1/simulation-tasks              同上 JSON，并提供 Idempotency-Key 请求头；返回 202 和任务 ID
-GET  /api/v1/simulation-tasks/{id}         查询 QUEUED/RUNNING/COMPLETED/FAILED 及结果证据
+GET  /api/v1/simulation-tasks/{id}         查询 QUEUED/RUNNING/COMPLETED/FAILED；失败时返回 failureCode，成功时返回结果证据
 GET  /api/v1/simulation-tasks/{id}/analysis?targetCutoffHz=1000  查看 RC 截止频率对照及已发布 Wiki 引用
 POST /api/v1/experiments                   {"netlist":"...","resistorName":"R1","resistanceValuesOhm":[9000,9500,10000,10500],"targetCutoffHz":1000,"maxConcurrent":2}
 GET  /api/v1/experiments/{id}              查看批次、子任务和目标误差排序

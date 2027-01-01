@@ -22,14 +22,17 @@ public class WikiRcClaimService {
     private final WikiSourceMapper sources;
     private final WikiPageMapper pages;
     private final WikiCitationMapper citations;
+    private final WikiPageVersionMapper versions;
     private final WikiService wiki;
 
     public WikiRcClaimService(WikiRcClaimMapper claims, WikiSourceMapper sources,
-                              WikiPageMapper pages, WikiCitationMapper citations, WikiService wiki) {
+                              WikiPageMapper pages, WikiCitationMapper citations,
+                              WikiPageVersionMapper versions, WikiService wiki) {
         this.claims = claims;
         this.sources = sources;
         this.pages = pages;
         this.citations = citations;
+        this.versions = versions;
         this.wiki = wiki;
     }
 
@@ -116,13 +119,21 @@ public class WikiRcClaimService {
                         .eq(WikiRcClaim::getStatus, "ACCEPTED")
                         .eq(WikiRcClaim::getResistanceOhm, resistanceOhm)
                         .eq(WikiRcClaim::getCapacitanceFarad, capacitanceFarad))
-                .stream().filter(claim -> Math.abs(claim.getCutoffHz() - measuredCutoffHz)
+                .stream().filter(claim -> wasPublishedInCurrentHistory(claim, published)
+                        && Math.abs(claim.getCutoffHz() - measuredCutoffHz)
                         / measuredCutoffHz <= 0.05
                         && published.version().getContent().contains(claim.getQuoteText())
                         && published.citations().stream().anyMatch(c -> c.getSourceId().equals(claim.getSourceId())
                                 && c.getQuoteText().equals(claim.getQuoteText())))
                 .map(claim -> new ApplicableClaim(claim, published.version().getVersionNumber()))
                 .toList();
+    }
+
+    private boolean wasPublishedInCurrentHistory(WikiRcClaim claim, WikiService.PageView published) {
+        if (claim.getPageVersionId() == null) return false;
+        WikiPageVersion introduced = versions.selectById(claim.getPageVersionId());
+        return introduced != null && introduced.getPageId().equals(published.page().getId())
+                && introduced.getVersionNumber() <= published.version().getVersionNumber();
     }
 
     public record ApplicableClaim(WikiRcClaim claim, int pageVersion) {}

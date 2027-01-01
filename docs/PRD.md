@@ -1,7 +1,7 @@
 # 模拟电路 Agent Java 后端 PRD
 
-版本：1.1（RC 参数扫描与知识治理最小闭环）
-日期：2026-12-30
+版本：1.2（简历目标与 RC MVP 验收对齐）
+日期：2027-01-01
 状态：MVP 开发中
 
 ## 1. 背景与目标
@@ -9,6 +9,15 @@
 旧版 Python 项目提供模拟电路教学问答、RAG、电路设计与 ngspice 验证。Java 版本以 Spring Boot 重建后端主链路，目标是让用户提交电路或设计需求，获得可检查、可复现的分析结果。不同输入先转换为统一电路模型，再由同一套校验、工具、仿真和知识解释流程处理。知识产品方向是 LLM Wiki：由来源文档持续整理出带引用、可追溯、可版本化的主题 Wiki 页面，再通过检索为回答提供上下文。重点展示可维护 API、事务边界、异步任务、幂等、消息可靠性和 AI 工具治理。
 
 本阶段交付可启动的模块化单体和可靠任务骨架。LangChain4j 是后续模型/Agent 接入层；MyBatis-Plus 是持久层；RabbitMQ 承担异步分发；Redis 只在明确的限流或协调需求落地后启用。
+
+简历目标对应四条可独立演示的后端能力：带来源和条件的知识维护、统一 Circuit IR 解析、Docker 沙盒中的可靠异步仿真、受控并发的参数扫描。第一阶段坚持受限 RC 低通场景，不做前端。每条能力都以代码、API 行为和可复现实验为依据；实验数字只描述当次样本，不预设收益。简历中的 LangChain4j、Redis 和 Agent 问答只有接入主链路并有验证后才能表述为已使用能力。
+
+### 当前到下一次交付的验收顺序
+
+1. **统一电路解析**：SPICE 和受限自然语言入口共用 Circuit IR；在解析后、生成网表前做显式 IR 结构校验，覆盖 schema 版本、元件类型与名称、两端节点、SI 正数值、单位、唯一名称、接地及 AC 配置。非法 IR 不进入仿真。用单元测试和固定合法/非法样本验证。
+2. **知识维护**：继续以人工整理的 RC 结论为最小范围，验证来源摘录、条件区分、冲突保留、增量页面版本和分析时的来源绑定。通用 LLM 抽取、跨器件条件治理和自然语言 Agent 回答单独验收，不借用现有样本结论。
+3. **沙盒任务**：验证真实 ngspice 工件、任务幂等与分类失败状态；超时实验区分“HTTP 504 且容器退出”和“ngspice 已开始计算后被终止”。内存配额、隔离与失败重试分别设计故障注入，不用入口预检替代容器实验。
+4. **参数扫描**：当前仅支持单电阻候选值。验证批次上限、并发、取消、失败汇总及同负载逐次/批量对照；如扩展多参数笛卡尔积，先约束总组合数并明确同一 IR 的派生快照和去重语义。现有 50 组对照为 110.06 秒与 67.14 秒，不能写成 100 秒与 30 秒。
 
 ## 2. 用户与场景
 
@@ -23,14 +32,14 @@
 - `POST /api/v1/circuits/imports/netlist` 解析受限 SPICE 文本并返回 Circuit IR、规范化网表和可计算的 RC 截止频率。
 - `POST /api/v1/circuits/imports/file` 导入不超过 100 KB 的 UTF-8 `.cir`、`.sp`、`.net` 文件，走同一解析流程。
 - `POST /api/v1/circuits/designs/rc-low-pass` 按电阻和目标截止频率生成 RC 低通；`POST /api/v1/circuits/designs/from-description` 仅识别包含明确电阻和截止频率的 RC 低通描述。
-- 当前 Circuit IR 只支持 R、C、AC 电压源及 `.ac dec`、`.end`，明确拒绝其他器件和指令。截止频率是公式计算值，响应标记 `CALCULATED_NOT_SIMULATED`。
+- 当前 Circuit IR 只支持 R、C、AC 电压源及 `.ac dec`、`.end`，明确拒绝其他器件和指令。解析后和生成网表前均校验 IR schema 版本、元件类型/单位/值、节点、分析配置及 RC 拓扑；截止频率是公式计算值，响应标记 `CALCULATED_NOT_SIMULATED`。
 - `POST /api/v1/circuits/simulations/rc-ac` 对受限 RC 低通输入运行 Docker 沙盒中的真实 ngspice AC 分析；只有输出有效波形时返回 `SIMULATION_VERIFIED`、测得截止频率、采样点及输入/日志/数据摘要。当前接口同步执行。
-- `POST /api/v1/simulation-tasks` 创建受限 RC AC 异步任务，`GET /api/v1/simulation-tasks/{id}` 查询 `QUEUED/RUNNING/COMPLETED/FAILED`、截止频率及工件摘要；同一幂等键同输入返回既有任务，不同输入返回 409。任务和 `simulation_outbox` 同事务写入，RabbitMQ 消费后运行沙盒。
-- `GET /api/v1/simulation-tasks/{id}/analysis?targetCutoffHz=...` 对已完成的 RC 任务返回理论与仿真截止频率、相对目标误差和 5% 阈值判断；可附已发布 `rc-low-pass` Wiki 页的版本与原始来源引用。当前仅按页面主题关联，尚不做结论适用条件匹配或 LLM 生成。
+- `POST /api/v1/simulation-tasks` 创建受限 RC AC 异步任务，`GET /api/v1/simulation-tasks/{id}` 查询 `QUEUED/RUNNING/COMPLETED/FAILED`、截止频率及工件摘要；失败时返回 `failureCode` 和错误说明，区分超时、容量不足、环境不可用、执行失败、输入错误、Worker 异常与运行超期恢复。同一幂等键同输入返回既有任务，不同输入返回 409。任务和 `simulation_outbox` 同事务写入，RabbitMQ 消费后运行沙盒。
+- `GET /api/v1/simulation-tasks/{id}/analysis?targetCutoffHz=...` 对已完成的 RC 任务返回理论与仿真截止频率、相对目标误差和 5% 阈值判断；可附已发布 Wiki 页的版本与原始来源引用。受限治理结论按 R/C 条件及 ngspice 数值匹配；普通主题页仍仅按主题关联，不运行 LLM 生成。
 - 不同 `Idempotency-Key` 提交相同的规范化 RC 网表和相同执行镜像时，关联同一个排队/运行中任务；已完成任务仅在本地网表、日志、AC 数据与保存的摘要一致时复用。参数变化、镜像版本变化或证据缺失创建新任务；失败任务不作为复用来源。每个请求键仍保留独立的数据库关联记录。
-- `POST /api/v1/experiments` 创建受限 RC 电阻候选值扫描（2～12 个不同正数、并发上限 1～2）；`GET /api/v1/experiments/{id}` 返回子任务状态、ngspice 截止频率、目标误差和最优组合；`POST /api/v1/experiments/{id}/cancel` 停止派发未开始组合，不中断已派发或由其他请求共享的仿真。
+- `POST /api/v1/experiments` 创建受限 RC 电阻候选值扫描（2～12 个不同正数、并发上限 1～2）；`GET /api/v1/experiments/{id}` 返回子任务状态、失败分类、ngspice 截止频率、目标误差和最优组合。失败项没有仿真指标，不参与最优排序；全部失败时 `best=null`。`POST /api/v1/experiments/{id}/cancel` 停止派发未开始组合，不中断已派发或由其他请求共享的仿真。
 - `POST /api/v1/wiki/rc-claims` 接收有登记来源、原文摘录和明确 R/C/截止频率条件的结构化结论；同条件同值记重复，同条件异值记冲突，条件不同则追加受影响 Wiki 页草稿。冲突不自动覆盖旧结论，页面仍需显式发布。`GET /api/v1/wiki/rc-claims` 返回状态与来源关联。
-- RC 分析可读取已发布的治理页；只有来源仍有效、R/C 与当前电路一致且结论与 ngspice 测量值误差不超过 5%，才返回 `MATCHED_RC_VALUES`；其他情况保持 `PAGE_TOPIC_ONLY` 或说明缺口。该能力不等同于通用知识条件检索。
+- RC 分析可读取已发布的治理页；只有结论引入版本已进入当前发布历史、来源仍有效、R/C 与当前电路一致且结论与 ngspice 测量值误差不超过 5%，才返回 `MATCHED_RC_VALUES`；其他情况保持 `PAGE_TOPIC_ONLY` 或说明缺口。该能力不等同于通用知识条件检索。
 - `POST /api/v1/validation-tasks` 接收网表和 `Idempotency-Key`。
 - `GET /api/v1/validation-tasks/{id}` 返回状态、结果和时间戳。
 - 同 key 同请求返回既有任务；同 key 不同请求返回 409。
@@ -98,7 +107,7 @@
 
 ## 8. 产品路线图与验收方案（按条目标明进度）
 
-以下是后续能力，不改变第 3～6 节当前已实现范围的接口和验收语义。历史记录、输入快照、工具版本与结果持久化是共同基础。LLM Wiki 负责知识编译与页面维护，检索/RAG 继续负责回答时取用知识；领域规则与实验收益必须和上游项目原生能力区分。
+本节同时记录已实现的受限能力与后续扩展；实际交付范围以第 3 节和各条目中的状态说明为准。历史记录、输入快照、工具版本与结果持久化是共同基础。LLM Wiki 负责知识编译与页面维护，检索/RAG 继续负责回答时取用知识；领域规则与实验收益必须和上游项目原生能力区分。
 
 ### 输入入口、统一模型与版本安排
 

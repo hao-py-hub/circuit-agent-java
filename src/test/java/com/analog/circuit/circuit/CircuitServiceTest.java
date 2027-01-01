@@ -58,4 +58,24 @@ class CircuitServiceTest {
         assertThrows(CircuitInputException.class,
                 () -> service.importNetlist(netlist.replace(".end", ".control\n.end")));
     }
+
+    @Test
+    void generatedNetlistRejectsIrWithInvalidSchemaUnitsOrTopology() {
+        var valid = service.designRcLowPass(10_000, 1_000).ir();
+        assertThrows(CircuitInputException.class, () -> service.generate(
+                new CircuitIr(2, valid.type(), valid.components(), valid.nodes(), valid.analysis())));
+        assertThrows(CircuitInputException.class, () -> service.generate(
+                new CircuitIr(1, null, valid.components(), valid.nodes(), valid.analysis())));
+        var wrongUnit = valid.components().stream().map(component -> component.kind().equals("R")
+                ? new CircuitIr.Component(component.name(), component.kind(), component.pins(),
+                        component.valueSi(), "farad") : component).toList();
+        assertThrows(CircuitInputException.class, () -> service.generate(
+                new CircuitIr(1, valid.type(), wrongUnit, valid.nodes(), valid.analysis())));
+        var wrongTopology = valid.components().stream().map(component -> component.kind().equals("R")
+                ? new CircuitIr.Component(component.name(), component.kind(),
+                        java.util.List.of("IN", "0"), component.valueSi(), component.unit())
+                : component).toList();
+        assertThrows(CircuitInputException.class, () -> service.generate(
+                new CircuitIr(1, valid.type(), wrongTopology, valid.nodes(), valid.analysis())));
+    }
 }

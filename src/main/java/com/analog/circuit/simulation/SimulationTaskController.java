@@ -38,13 +38,13 @@ public class SimulationTaskController {
     public record CreateRequest(@NotBlank @Size(max = 100_000) String netlist) {}
     public record TaskResponse(UUID id, String status, String runId, String engineVersion,
                                Integer sampleCount, Double cutoffHz, String netlistSha256,
-                               String logSha256, String gainSha256, String errorMessage,
+                               String logSha256, String gainSha256, String errorMessage, String failureCode,
                                Instant createdAt, Instant startedAt, Instant completedAt) {
         static TaskResponse from(SimulationTask task) {
             return new TaskResponse(task.getId(), task.getStatus(), task.getRunId(),
                     task.getEngineVersion(), task.getSampleCount(), task.getCutoffHz(),
                     task.getNetlistSha256(), task.getLogSha256(), task.getGainSha256(),
-                    task.getErrorMessage(), task.getCreatedAt(), task.getStartedAt(),
+                    task.getErrorMessage(), task.getFailureCode(), task.getCreatedAt(), task.getStartedAt(),
                     task.getCompletedAt());
         }
     }

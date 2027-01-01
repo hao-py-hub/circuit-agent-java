@@ -77,7 +77,8 @@ public class ExperimentService {
                             / batch.getTargetCutoffHz() : null;
             views.add(new ItemView(item.getOrdinalNumber(), item.getResistanceOhm(), status,
                     item.getTaskId(), task == null ? null : task.getRunId(),
-                    task == null ? null : task.getCutoffHz(), errorPercent));
+                    task == null ? null : task.getCutoffHz(), errorPercent,
+                    task == null ? null : task.getFailureCode()));
         }
         List<ItemView> ranked = views.stream().filter(item -> item.errorPercent() != null)
                 .sorted(Comparator.comparing(ItemView::errorPercent)).toList();
@@ -144,7 +145,7 @@ public class ExperimentService {
     }
 
     public record ItemView(int ordinal, double resistanceOhm, String status, UUID taskId,
-                           String runId, Double cutoffHz, Double errorPercent) {}
+                           String runId, Double cutoffHz, Double errorPercent, String failureCode) {}
     public record ExperimentView(UUID id, String status, double targetCutoffHz, int maxConcurrent,
                                  int total, int active, int completed, int failed, ItemView best,
                                  List<ItemView> items, Instant createdAt, Instant canceledAt) {}

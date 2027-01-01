@@ -13,6 +13,7 @@ public interface SimulationTaskMapper extends BaseMapper<SimulationTask> {
 
     @Update("UPDATE simulation_task SET status = 'FAILED', "
             + "error_message = 'Worker stopped before recording a result', "
+            + "failure_code = 'WORKER_RECOVERY_EXPIRED', "
             + "fingerprint = NULL, completed_at = #{now}, updated_at = #{now} "
             + "WHERE status = 'RUNNING' AND started_at < #{deadline}")
     int failExpired(@Param("deadline") Instant deadline, @Param("now") Instant now);
