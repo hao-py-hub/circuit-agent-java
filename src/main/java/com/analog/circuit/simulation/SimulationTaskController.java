@@ -19,8 +19,12 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 @RequestMapping("/api/v1/simulation-tasks")
 public class SimulationTaskController {
     private final SimulationTaskService tasks;
+    private final SimulationEvidenceService evidence;
 
-    public SimulationTaskController(SimulationTaskService tasks) { this.tasks = tasks; }
+    public SimulationTaskController(SimulationTaskService tasks, SimulationEvidenceService evidence) {
+        this.tasks = tasks;
+        this.evidence = evidence;
+    }
 
     @PostMapping
     public ResponseEntity<TaskResponse> create(@RequestHeader("Idempotency-Key") @NotBlank @Size(max = 128)
@@ -34,6 +38,11 @@ public class SimulationTaskController {
 
     @GetMapping("/{id}")
     public TaskResponse get(@PathVariable UUID id) { return TaskResponse.from(tasks.get(id)); }
+
+    @GetMapping("/{id}/evidence")
+    public com.analog.circuit.circuit.NgspiceSandbox.Evidence evidence(@PathVariable UUID id) {
+        return evidence.get(id);
+    }
 
     public record CreateRequest(@NotBlank @Size(max = 100_000) String netlist) {}
     public record TaskResponse(UUID id, String status, String runId, String engineVersion,

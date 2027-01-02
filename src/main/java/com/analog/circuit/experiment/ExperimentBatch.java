@@ -12,6 +12,7 @@ public class ExperimentBatch {
     private UUID id;
     private String baseNetlist;
     private String resistorName;
+    private String capacitorName;
     private double targetCutoffHz;
     private int maxConcurrent;
     private Instant createdAt;
@@ -21,9 +22,14 @@ public class ExperimentBatch {
     protected ExperimentBatch() {}
     public ExperimentBatch(String baseNetlist, String resistorName,
                            double targetCutoffHz, int maxConcurrent) {
+        this(baseNetlist, resistorName, null, targetCutoffHz, maxConcurrent);
+    }
+    public ExperimentBatch(String baseNetlist, String resistorName, String capacitorName,
+                           double targetCutoffHz, int maxConcurrent) {
         id = UUID.randomUUID();
         this.baseNetlist = baseNetlist;
         this.resistorName = resistorName;
+        this.capacitorName = capacitorName;
         this.targetCutoffHz = targetCutoffHz;
         this.maxConcurrent = maxConcurrent;
         createdAt = Instant.now();
@@ -33,6 +39,7 @@ public class ExperimentBatch {
     public UUID getId() { return id; }
     public String getBaseNetlist() { return baseNetlist; }
     public String getResistorName() { return resistorName; }
+    public String getCapacitorName() { return capacitorName; }
     public double getTargetCutoffHz() { return targetCutoffHz; }
     public int getMaxConcurrent() { return maxConcurrent; }
     public Instant getCreatedAt() { return createdAt; }

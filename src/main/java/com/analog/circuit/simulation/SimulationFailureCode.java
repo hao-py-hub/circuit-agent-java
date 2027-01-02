@@ -2,6 +2,7 @@ package com.analog.circuit.simulation;
 
 import com.analog.circuit.circuit.CircuitInputException;
 import com.analog.circuit.circuit.SandboxTimeoutException;
+import com.analog.circuit.circuit.SandboxResourceLimitException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -13,6 +14,7 @@ public enum SimulationFailureCode {
     TIMEOUT_ENGINE_STARTED,
     TIMEOUT_NO_ENGINE_EVIDENCE,
     CAPACITY_LIMIT,
+    RESOURCE_LIMIT,
     ENVIRONMENT_UNAVAILABLE,
     EXECUTION_FAILED,
     WORKER_FAILURE,
@@ -27,6 +29,7 @@ public enum SimulationFailureCode {
             };
         }
         if (exception instanceof CircuitInputException) return INPUT_REJECTED;
+        if (exception instanceof SandboxResourceLimitException) return RESOURCE_LIMIT;
         if (exception instanceof ResponseStatusException status) {
             if (status.getStatusCode().value() == HttpStatus.GATEWAY_TIMEOUT.value()) return TIMEOUT;
             if (status.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) return CAPACITY_LIMIT;

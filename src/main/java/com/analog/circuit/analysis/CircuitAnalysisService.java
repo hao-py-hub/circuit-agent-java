@@ -3,6 +3,7 @@ package com.analog.circuit.analysis;
 import com.analog.circuit.circuit.CircuitService;
 import com.analog.circuit.simulation.SimulationTask;
 import com.analog.circuit.simulation.SimulationTaskService;
+import com.analog.circuit.simulation.SimulationEvidenceService;
 import com.analog.circuit.wiki.WikiCitation;
 import com.analog.circuit.wiki.WikiService;
 import com.analog.circuit.wiki.WikiSource;
@@ -17,15 +18,18 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class CircuitAnalysisService {
     private final SimulationTaskService tasks;
+    private final SimulationEvidenceService evidence;
     private final CircuitService circuits;
     private final WikiService wiki;
     private final WikiSourceMapper sources;
     private final WikiRcClaimService governedClaims;
 
-    public CircuitAnalysisService(SimulationTaskService tasks, CircuitService circuits,
+    public CircuitAnalysisService(SimulationTaskService tasks, SimulationEvidenceService evidence,
+                                  CircuitService circuits,
                                   WikiService wiki, WikiSourceMapper sources,
                                   WikiRcClaimService governedClaims) {
         this.tasks = tasks;
+        this.evidence = evidence;
         this.circuits = circuits;
         this.wiki = wiki;
         this.sources = sources;
@@ -40,6 +44,7 @@ public class CircuitAnalysisService {
         if (!task.getStatus().equals("COMPLETED") || task.getCutoffHz() == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulation evidence is not available");
         }
+        evidence.get(taskId);
         var ir = circuits.importNetlist(task.getNetlist());
         if (!ir.ir().type().equals("RC_LOW_PASS")) {
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,

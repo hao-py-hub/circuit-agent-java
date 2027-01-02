@@ -110,11 +110,17 @@ Rabbit listener 收到任务 ID 后，在事务中 `SELECT ... FOR UPDATE` 锁�
 
 当前 IR 接口为 `POST /api/v1/circuits/imports/netlist`、`POST /api/v1/circuits/imports/file`、`POST /api/v1/circuits/designs/rc-low-pass` 和 `POST /api/v1/circuits/designs/from-description`。返回同一 `CircuitView`，其中 `verification=CALCULATED_NOT_SIMULATED`。另有同步 `POST /api/v1/circuits/simulations/rc-ac`，只接受受限 RC 低通网表。固定预校验样本与实测结果见 `docs/experiments/CIRCUIT_PREFLIGHT.md`。
 
-同步沙盒执行器重新生成待运行网表，不将用户原始文本或任意 `.control` 指令直接交给 ngspice。Docker 镜像由 `docker/ngspice/Dockerfile` 构建；每次调用使用独立 UUID 目录和独立容器，关闭网络，启用只读根文件系统、无 capabilities、`no-new-privileges`，限制 128 MB 内存与交换空间、1 CPU、64 进程、10 MB 单文件和 20 秒运行时间。应用内用两个许可位限制同时执行数，超出返回 429；超时强制删除容器。只有容器成功退出且日志与至少三个有效 AC 数据点存在，才标记 `SIMULATION_VERIFIED`。响应包含 ngspice 版本、测得截止频率、采样点及网表/日志/数据 SHA-256；工件暂存在本地 `target/simulation-runs/<runId>`，尚无数据库索引、自动清理或跨实例共享。同步接口不等同于 9.2 节规划的异步任务系统。
+同步沙盒执行器重新生成待运行网表，不将用户原始文本或任意 `.control` 指令直接交给 ngspice。Docker 镜像由 `docker/ngspice/Dockerfile` 构建；每次调用使用独立 UUID 目录和独立容器，关闭网络，启用只读根文件系统、无 capabilities、`no-new-privileges`，默认限制 128 MB 内存与交换空间、1 CPU、64 进程、10 MB 单文件和 20 秒运行时间。内存上限可通过 `app.simulation.memory-mb` 在 16～512 MB 范围内配置，并纳入任务指纹。应用内用两个许可位限制同时执行数，超出返回 429；超时强制删除容器。正常退出和非零退出时先保留容器状态以读取 Docker `State.OOMKilled`，再删除容器；只有 Docker 确认 OOM 时才归为 `RESOURCE_LIMIT`。只有容器成功退出且日志与至少三个有效 AC 数据点存在，才标记 `SIMULATION_VERIFIED`。响应包含 ngspice 版本、测得截止频率、采样点及网表/日志/数据 SHA-256；工件暂存在本地 `target/simulation-runs/<runId>`，尚无数据库索引、自动清理或跨实例共享。同步接口不等同于 9.2 节规划的异步任务系统。
 
-异步 RC AC 任务使用 Flyway V3 的 `simulation_task` 与 `simulation_outbox`。提交服务先解析和规范化网表，再按 `Idempotency-Key` 与请求 hash 判重；创建任务及 outbox 在一个事务。定时发布器等待 publisher confirm 后标记事件。独立 RabbitMQ 队列与死信队列承载仿真任务；消费者用 `SELECT ... FOR UPDATE` 仅在认领时锁定任务并写 `RUNNING`，释放锁后调用同步沙盒，最后在另一事务写 `COMPLETED` 或 `FAILED`。重复消息遇到非 `QUEUED` 状态直接忽略。工件 hash、ngspice 版本、采样数及测得截止频率写入任务行；完整 AC 数据仍保存在本地工件目录。当前消费者捕获执行异常后记录 `FAILED` 和稳定的 `failureCode`（Flyway V7）。沙盒 504 按保留日志区分 `TIMEOUT_ENGINE_COMPLETED`、`TIMEOUT_ENGINE_STARTED` 和 `TIMEOUT_NO_ENGINE_EVIDENCE`；其他 504 仍为 `TIMEOUT`。429 归为 `CAPACITY_LIMIT`、503 归为 `ENVIRONMENT_UNAVAILABLE`、502 归为 `EXECUTION_FAILED`，其他异常单独分类；没有自动重试业务失败。消息处理自身连续失败按现有 RabbitMQ 三次重试后进入 `circuit.simulation.dead`。定时恢复器将运行超过两分钟仍为 `RUNNING` 的任务标记 `FAILED/WORKER_RECOVERY_EXPIRED`，避免永久悬挂；它不自动重跑，也不代替容器退出后的工件清理。多实例发布器仍需 outbox 原子认领。
+异步 RC AC 任务使用 Flyway V3 的 `simulation_task` 与 `simulation_outbox`。提交服务先解析和规范化网表，再按 `Idempotency-Key` 与请求 hash 判重；创建任务及 outbox 在一个事务。定时发布器等待 publisher confirm 后标记事件。独立 RabbitMQ 队列与死信队列承载仿真任务；消费者用 `SELECT ... FOR UPDATE` 仅在认领时锁定任务并写 `RUNNING`，释放锁后调用同步沙盒，最后在另一事务写 `COMPLETED` 或 `FAILED`。重复消息遇到非 `QUEUED` 状态直接忽略。工件 hash、ngspice 版本、采样数及测得截止频率写入任务行；完整 AC 数据仍保存在本地工件目录。当前消费者捕获执行异常后记录 `FAILED` 和稳定的 `failureCode`（Flyway V7）。沙盒 504 按保留日志区分 `TIMEOUT_ENGINE_COMPLETED`、`TIMEOUT_ENGINE_STARTED` 和 `TIMEOUT_NO_ENGINE_EVIDENCE`；其他 504 仍为 `TIMEOUT`。429 归为 `CAPACITY_LIMIT`、503 归为 `ENVIRONMENT_UNAVAILABLE`、Docker 确认 OOM 的 507 归为 `RESOURCE_LIMIT`、502 归为 `EXECUTION_FAILED`，其他异常单独分类；没有自动重试业务失败。消息处理自身连续失败按现有 RabbitMQ 三次重试后进入 `circuit.simulation.dead`。定时恢复器将运行超过两分钟仍为 `RUNNING` 的任务标记 `FAILED/WORKER_RECOVERY_EXPIRED`，避免永久悬挂；它不自动重跑，也不代替容器退出后的工件清理。多实例发布器仍需 outbox 原子认领。
 
 `GET /api/v1/simulation-tasks/{id}/analysis` 是当前受限分析入口。只有 `COMPLETED` 且保存了 ngspice 截止频率的任务可分析；目标频率必须为正。服务从任务快照重新解析 RC 结构，计算理论值、仿真值与目标相对误差，并返回任务的执行版本和工件摘要。若已发布 `rc-low-pass-governed` 页面包含有来源的已接受结论，且 R/C 与电路一致、知识截止频率与 ngspice 相差不超过 5%，返回 `MATCHED_RC_VALUES`；否则只按旧 `rc-low-pass` 页面主题返回 `PAGE_TOPIC_ONLY` 或说明证据缺口。该接口是固定指标分析，不是通用 LLM Agent 回答；条件维度目前仅覆盖 RC 值，未覆盖温度、器件型号等。
+
+`SimulationEvidenceService` 统一校验已完成任务的本地工件。`GET /api/v1/simulation-tasks/{id}/evidence` 返回实际执行的网表和 AC 频率/增益采样点；读取前检查网表、ngspice 日志、波形文件 SHA-256 与数据库记录一致，且解析出的采样点数等于任务记录。缺失、篡改或不完整工件返回 409。固定指标分析也经过同一校验，因此数据库 `COMPLETED` 状态本身不足以继续声称仿真已验证。工件仍为单机目录，跨实例共享和长期归档尚未实现。
+
+实验批次查询也调用 `SimulationEvidenceService` 校验每个已完成子任务。若本地工件缺失或摘要不一致，子项显示 `EVIDENCE_UNAVAILABLE`，计入批次失败数，测量值和目标误差置空，最优组合排序排除该项。数据库中的仿真任务状态仍保留原始 `COMPLETED` 记录，便于排查工件丢失；批次结果表示当前可验证的结果，不会自动重跑共享任务。
+
+`POST /api/v1/rc-analysis` 把受支持的问题、RC 网表或设计描述和目标频率编排为一次异步分析。控制器先做输入二选一及有限意图校验，调用 `CircuitService` 转换为规范网表，再通过 `SimulationTaskService.create` 复用指纹、幂等请求和事务 Outbox。返回 202 与任务 ID。`GET /api/v1/rc-analysis/{id}?targetCutoffHz=...` 在任务完成后调用上述固定指标分析；未完成时 `analysis=null`，失败时只返回失败码。目标频率没有持久化在仿真任务中，由查询请求提供；同一仿真证据可按不同目标复核，`Idempotency-Key` 只对网表输入判重。这里没有模型调用或开放式工具选择。
 
 目标 API 分别接收自然语言设计需求、粘贴/上传的 SPICE 文本，以及后续的电路图片。三种适配器仅负责提取候选电路和转换记录，统一交给 Circuit IR 服务。分析请求引用已确认的 IR 快照并附自然语言问题，返回请求 ID；查询接口返回阶段状态、结构校验结果、可用证据与最终回答。追问引用同一快照和先前请求；参数扫描引用同一快照并显式覆盖参数，避免对话上下文悄悄修改电路。具体路径、字段与状态码在实施阶段定稿；现有 `/validation-tasks` 仍仅表示基础预检。
 
@@ -152,9 +158,9 @@ Circuit IR 使用有版本的结构化 Schema，区分元件实例 ID、类型�
 
 ### 9.4 参数扫描
 
-当前有限实现使用 Flyway V5 的 `experiment_batch` 和 `experiment_item`，只扫描一个受限 RC 电路中的电阻候选值。提交事务内校验 2～12 个不同正数和并发上限 1～2，生成各组不可变网表快照与子项；调度器以 `SELECT ... FOR UPDATE` 锁批次行，在可用槽位内调用已有仿真任务服务。该锁仅用于同批次调度与取消互斥；实际 RabbitMQ 发布仍由任务 outbox 在事务外完成。查询时从子任务的真实 ngspice 结果计算目标误差并排序；取消只停止后续派发，已派发任务继续运行。完成批次记录完成时间并退出轮询。固定实验见 `docs/experiments/PARAMETER_SCAN.md`。
+当前有限实现使用 Flyway V5 的 `experiment_batch`、`experiment_item` 和 V8 新增的可空电容字段。原有单电阻候选值请求继续可用；同时提供电容元件名与 SI 候选值时，按电阻外层、电容内层生成 R × C 笛卡尔积。先校验候选值为不同正数、总组合数 2～12、并发上限 1～2，再从同一 RC IR 逐组派生不可变网表快照与子项。未指定电容扫描的旧子项保留 `capacitanceFarad=null`。调度器以 `SELECT ... FOR UPDATE` 锁批次行，在可用槽位内调用已有仿真任务服务；该锁仅用于同批次调度与取消互斥，RabbitMQ 发布仍由 outbox 在事务外完成。查询时从子任务的真实 ngspice 结果计算目标误差并排序；取消只停止后续派发，已派发任务继续运行。完成批次记录完成时间并退出轮询。单参数固定实验见 `docs/experiments/PARAMETER_SCAN.md`。
 
-后续扩展可加入范围/步长生成、多参数笛卡尔积、持久化汇总计数和公平调度策略。当前取消不会中断已派发执行，避免影响共享任务；查询按子项状态汇总，失败项透传仿真任务的 `failureCode`，不产生目标误差或最优推荐。跨实例调度和批次配额尚未验证。
+后续扩展可加入范围/步长生成、超过 R/C 的通用参数组合、持久化汇总计数和公平调度策略。当前取消不会中断已派发执行，避免影响共享任务；查询按子项状态汇总，失败项透传仿真任务的 `failureCode`，不产生目标误差或最优推荐。跨实例调度和批次配额尚未验证。
 
 扫描基于一个已确认的 IR 版本，对指定元件参数逐组创建派生快照，不修改原版；每组再由同一网表生成器生成执行输入和指纹。目标筛选只比较同一分析配置下的有效指标。
 

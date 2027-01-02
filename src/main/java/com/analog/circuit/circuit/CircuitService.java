@@ -72,17 +72,27 @@ public class CircuitService {
     }
 
     public CircuitView withResistance(CircuitIr ir, String componentName, double resistanceOhm) {
-        if (componentName == null || !componentName.matches("(?i)R[A-Z0-9_]+")
-                || !Double.isFinite(resistanceOhm) || resistanceOhm <= 0) {
-            throw new CircuitInputException("Resistor name and positive resistance are required");
+        return withComponentValue(ir, componentName, "R", resistanceOhm);
+    }
+
+    public CircuitView withCapacitance(CircuitIr ir, String componentName, double capacitanceFarad) {
+        return withComponentValue(ir, componentName, "C", capacitanceFarad);
+    }
+
+    private CircuitView withComponentValue(CircuitIr ir, String componentName,
+                                           String kind, double valueSi) {
+        validator.validate(ir);
+        if (componentName == null || !componentName.matches("(?i)" + kind + "[A-Z0-9_]+")
+                || !Double.isFinite(valueSi) || valueSi <= 0) {
+            throw new CircuitInputException("Component name and positive SI value are required");
         }
         String normalizedName = componentName.toUpperCase(Locale.ROOT);
         boolean found = ir.components().stream().anyMatch(c -> c.name().equals(normalizedName)
-                && c.kind().equals("R"));
-        if (!found) throw new CircuitInputException("Resistor is not present in the circuit");
+                && c.kind().equals(kind));
+        if (!found) throw new CircuitInputException("Component is not present in the circuit");
         List<CircuitIr.Component> changed = ir.components().stream().map(c ->
                 c.name().equals(normalizedName)
-                        ? new CircuitIr.Component(c.name(), c.kind(), c.pins(), resistanceOhm, c.unit())
+                        ? new CircuitIr.Component(c.name(), c.kind(), c.pins(), valueSi, c.unit())
                         : c).toList();
         return importNetlist(generate(new CircuitIr(ir.schemaVersion(), ir.type(), changed,
                 ir.nodes(), ir.analysis())));

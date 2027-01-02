@@ -17,15 +17,19 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** Runs only generated RC AC netlists inside a resource-limited, networkless container. */
 @Service
 public class NgspiceSandbox {
+    private static final Logger log = LoggerFactory.getLogger(NgspiceSandbox.class);
     private final Semaphore slots = new Semaphore(2);
     private final CircuitService circuits;
     private final Path workRoot;
     private final String image;
     private final Duration timeout;
+    private final int memoryMb;
 
     public String executionEnvironment() {
         try {
@@ -40,7 +44,8 @@ public class NgspiceSandbox {
             if (process.exitValue() != 0 || !imageId.startsWith("sha256:")) {
                 throw new IOException("ngspice image is unavailable: " + imageId);
             }
-            return "rc-ac-v1|" + imageId + "|memory=128m|cpu=1|pids=64|timeout=" + timeout.toSeconds();
+            return "rc-ac-v2|" + imageId + "|memory=" + memoryMb
+                    + "m|cpu=1|pids=64|timeout=" + timeout.toSeconds();
         } catch (IOException exception) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "ngspice execution environment unavailable", exception);
@@ -64,14 +69,37 @@ public class NgspiceSandbox {
         }
     }
 
+    public Evidence readEvidence(String runId, String inputHash, String logHash, String gainHash) {
+        if (!evidenceExists(runId, inputHash, logHash, gainHash)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulation artifacts are missing or changed");
+        }
+        Path directory = workRoot.resolve(runId).normalize();
+        try {
+            List<Sample> samples = readGain(directory.resolve("gain.dat"));
+            if (samples.size() < 3) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Simulation waveform is incomplete");
+            }
+            return new Evidence(runId, Files.readString(directory.resolve("circuit.cir"), StandardCharsets.US_ASCII),
+                    inputHash, logHash, gainHash, samples);
+        } catch (IOException exception) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Simulation artifacts cannot be read", exception);
+        }
+    }
+
     public NgspiceSandbox(CircuitService circuits,
                           @Value("${app.simulation.work-root:target/simulation-runs}") String workRoot,
                           @Value("${app.simulation.image:circuit-ngspice:local}") String image,
-                          @Value("${app.simulation.timeout-seconds:20}") long timeoutSeconds) {
+                          @Value("${app.simulation.timeout-seconds:20}") long timeoutSeconds,
+                          @Value("${app.simulation.memory-mb:128}") int memoryMb) {
+        if (memoryMb < 16 || memoryMb > 512 || timeoutSeconds < 1 || timeoutSeconds > 300) {
+            throw new IllegalArgumentException("Sandbox memory must be 16-512 MB and timeout 1-300 seconds");
+        }
         this.circuits = circuits;
         this.workRoot = Path.of(workRoot).toAbsolutePath().normalize();
         this.image = image;
         this.timeout = Duration.ofSeconds(timeoutSeconds);
+        this.memoryMb = memoryMb;
     }
 
     public SimulationResult runRcAc(String netlist) {
@@ -86,6 +114,8 @@ public class NgspiceSandbox {
         }
         String runId = UUID.randomUUID().toString();
         String containerName = "circuit-sim-" + runId;
+        boolean containerRemoved = false;
+        boolean interrupted = false;
         try {
             Files.createDirectories(workRoot);
             Path runDirectory = Files.createDirectory(workRoot.resolve(runId));
@@ -96,8 +126,9 @@ public class NgspiceSandbox {
             Path stderr = runDirectory.resolve("docker.stderr");
             Files.writeString(input, simulationNetlist(ir), StandardCharsets.US_ASCII);
 
-            List<String> command = List.of("docker", "run", "--rm", "--name", containerName,
-                    "--network", "none", "--memory", "128m", "--memory-swap", "128m",
+            String memoryLimit = memoryMb + "m";
+            List<String> command = List.of("docker", "run", "--name", containerName,
+                    "--network", "none", "--memory", memoryLimit, "--memory-swap", memoryLimit,
                     "--cpus", "1", "--ulimit", "fsize=10485760:10485760",
                     "--pids-limit", "64", "--read-only", "--cap-drop", "ALL",
                     "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,noexec,nosuid,size=16m",
@@ -107,8 +138,11 @@ public class NgspiceSandbox {
                     .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
             if (!process.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
-                removeContainer(containerName);
+                containerRemoved = removeContainer(containerName);
                 throw new SandboxTimeoutException(runId, SandboxTimeoutException.observedPhase(log));
+            }
+            if (process.exitValue() != 0 && wasOomKilled(containerName)) {
+                throw new SandboxResourceLimitException(runId);
             }
             if (process.exitValue() != 0 || !Files.isRegularFile(log) || !Files.isRegularFile(gain)) {
                 throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
@@ -128,12 +162,30 @@ public class NgspiceSandbox {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "ngspice sandbox unavailable: " + exception.getMessage(), exception);
         } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            removeContainer(containerName);
+            interrupted = true;
+            containerRemoved = removeContainer(containerName);
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "ngspice sandbox interrupted", exception);
         } finally {
+            if (!containerRemoved) removeContainer(containerName);
             slots.release();
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private boolean wasOomKilled(String containerName) {
+        try {
+            Process inspect = new ProcessBuilder("docker", "inspect", "--format",
+                    "{{.State.OOMKilled}}", containerName).redirectErrorStream(true).start();
+            if (!inspect.waitFor(5, TimeUnit.SECONDS)) {
+                inspect.destroyForcibly();
+                return false;
+            }
+            return inspect.exitValue() == 0 && new String(inspect.getInputStream().readAllBytes(),
+                    StandardCharsets.UTF_8).strip().equals("true");
+        } catch (IOException | InterruptedException exception) {
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -196,16 +248,28 @@ public class NgspiceSandbox {
         }
     }
 
-    private void removeContainer(String name) {
+    private boolean removeContainer(String name) {
         try {
-            Process cleanup = new ProcessBuilder("docker", "rm", "-f", name).start();
-            cleanup.waitFor(5, TimeUnit.SECONDS);
-        } catch (IOException | InterruptedException ignored) {
-            if (ignored instanceof InterruptedException) Thread.currentThread().interrupt();
+            Process cleanup = new ProcessBuilder("docker", "rm", "-f", name)
+                    .redirectErrorStream(true).start();
+            if (!cleanup.waitFor(5, TimeUnit.SECONDS)) {
+                cleanup.destroyForcibly();
+                log.warn("Timed out removing ngspice container {}", name);
+                return false;
+            }
+            String output = new String(cleanup.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (cleanup.exitValue() == 0 || output.contains("No such container")) return true;
+            log.warn("Could not remove ngspice container {}: {}", name, output.strip());
+        } catch (IOException | InterruptedException exception) {
+            if (exception instanceof InterruptedException) Thread.currentThread().interrupt();
+            log.warn("Could not remove ngspice container {}", name, exception);
         }
+        return false;
     }
 
     public record Sample(double frequencyHz, double magnitude) {}
+    public record Evidence(String runId, String executedNetlist, String netlistSha256,
+                           String logSha256, String gainSha256, List<Sample> gainSamples) {}
     public record SimulationResult(String runId, String verification, String engineVersion,
                                    int sampleCount, Double simulatedCutoffHz,
                                    String netlistSha256, String logSha256, String gainSha256,

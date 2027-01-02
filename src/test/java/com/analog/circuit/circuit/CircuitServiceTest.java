@@ -36,6 +36,18 @@ class CircuitServiceTest {
     }
 
     @Test
+    void capacitorScanCreatesIndependentCircuitVariants() {
+        var original = service.designRcLowPass(10_000, 1_000);
+        double firstCapacitance = original.ir().components().get(2).valueSi();
+        var changed = service.withCapacitance(original.ir(), "C1", firstCapacitance * 2);
+        assertEquals(firstCapacitance, original.ir().components().get(2).valueSi());
+        assertEquals(firstCapacitance * 2, changed.ir().components().get(2).valueSi(), 1e-15);
+        assertEquals(original.calculatedCutoffHz() / 2, changed.calculatedCutoffHz(), 0.001);
+        assertThrows(CircuitInputException.class,
+                () -> service.withCapacitance(original.ir(), "C1", -1));
+    }
+
+    @Test
     void rejectsUnknownDirectivesAndInvalidValues() {
         assertThrows(CircuitInputException.class, () -> service.importNetlist(
                 "RC\nV1 IN 0 AC 1\nR1 IN OUT -10\nC1 OUT 0 10n\n.ac dec 10 1 100\n.end"));

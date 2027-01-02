@@ -26,7 +26,8 @@ public class ExperimentController {
     @PostMapping
     public ResponseEntity<ExperimentService.ExperimentView> create(@Valid @RequestBody CreateRequest request) {
         ExperimentBatch batch = experiments.create(request.netlist(), request.resistorName(),
-                request.resistanceValuesOhm(), request.targetCutoffHz(), request.maxConcurrent());
+                request.resistanceValuesOhm(), request.capacitorName(), request.capacitanceValuesFarad(),
+                request.targetCutoffHz(), request.maxConcurrent());
         return ResponseEntity.accepted()
                 .location(ServletUriComponentsBuilder.fromCurrentRequest().path("/{id}")
                         .buildAndExpand(batch.getId()).toUri())
@@ -43,8 +44,10 @@ public class ExperimentController {
     }
 
     public record CreateRequest(@NotBlank @Size(max = 100_000) String netlist,
-                                @NotBlank String resistorName,
+                                @NotBlank @Size(max = 40) String resistorName,
                                 @NotNull List<@NotNull @Positive Double> resistanceValuesOhm,
+                                @Size(max = 40) String capacitorName,
+                                List<@NotNull @Positive Double> capacitanceValuesFarad,
                                 @Positive double targetCutoffHz,
                                 int maxConcurrent) {}
 }

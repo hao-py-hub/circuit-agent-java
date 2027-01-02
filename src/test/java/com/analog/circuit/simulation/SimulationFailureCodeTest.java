@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.analog.circuit.circuit.CircuitInputException;
+import com.analog.circuit.circuit.SandboxResourceLimitException;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -22,6 +23,8 @@ class SimulationFailureCodeTest {
                 new ResponseStatusException(HttpStatus.BAD_GATEWAY)));
         assertEquals(SimulationFailureCode.INPUT_REJECTED,
                 SimulationFailureCode.from(new CircuitInputException("bad input")));
+        assertEquals(SimulationFailureCode.RESOURCE_LIMIT,
+                SimulationFailureCode.from(new SandboxResourceLimitException(UUID.randomUUID().toString())));
 
         SimulationTask task = new SimulationTask("key", "hash", "netlist", UUID.randomUUID().toString());
         task.start();
